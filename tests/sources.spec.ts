@@ -4,7 +4,7 @@ import { backfillChat, consumerRetry, feishuKind, feishuTriggerId, feishuRef, fe
   from '../src/sources/feishu.ts'
 import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
-import { runFeishu } from '../src/sources/feishu-loops.ts'
+import { discoverChats, runFeishu } from '../src/sources/feishu-loops.ts'
 import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
 import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
@@ -306,6 +306,31 @@ describe('feishu source', () => {
     expect(consumerRetry(1000, 500)).toBe(2000)
     expect(consumerRetry(32_000, 500)).toBe(60_000)
     expect(consumerRetry(60_000, 120_000)).toBe(1000)
+  })
+  it('retries member import when a discovered chat was recorded before its member request completed', async () => {
+    const configs: unknown[] = []; const policies: unknown[] = []
+    const h = host({
+      updateConfig: vi.fn(async (_id, config) => { configs.push(config) }),
+      updatePolicy: vi.fn(async (_id, update) => { policies.push(update({ allowed: [] })) }),
+    })
+    let membersAttempted = 0
+    const lark = vi.spyOn(Commands.prototype, 'lark').mockImplementation(async args => {
+      if (args.includes('+chat-list')) return { chats: [{ chat_id: 'oc_new', name: 'New group' }] }
+      if (args.includes('+chat-members-list')) {
+        membersAttempted++
+        if (membersAttempted === 1) throw new Error('temporary member API failure')
+        return { users: [{ member_id: MEMBER, name: 'Alice' }], has_more: false }
+      }
+      throw new Error(`unexpected lark command: ${args.join(' ')}`)
+    })
+    await expect(discoverChats(h, new AbortController().signal)).rejects.toThrow('temporary member API failure')
+    expect(h.store.get(KV.feishu.memberSync)).toBeUndefined()
+    await discoverChats(h, new AbortController().signal)
+    expect(membersAttempted).toBe(2)
+    expect(policies).toHaveLength(1)
+    expect(configs).toHaveLength(1)
+    lark.mockRestore()
+    h.store.close()
   })
   it('syncs its part of the Policy from the sync chat: people who left are removed, names follow the chat, new people are appended', async () => {
     const h = host()

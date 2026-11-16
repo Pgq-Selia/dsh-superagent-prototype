@@ -24,6 +24,10 @@ export interface SourceContextDeps {
   readonly feishuProblem?: SetupProblem | undefined
   /** Hands a Trigger to the Engine and schedules the pass that assesses it. */
   receive(trigger: Trigger): ReceiveResult | Promise<ReceiveResult>
+  /** Persists a discovered Source configuration change. */
+  readonly updateConfig?: (id: string, config: unknown) => Promise<void>
+  /** Persists a Source policy update. */
+  readonly updatePolicy?: (id: string, update: (part: Record<string, unknown>) => Record<string, unknown>) => Promise<void>
 }
 
 /**
@@ -44,6 +48,8 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       return instance?.enabled ? instance.config : undefined
     },
     receive: trigger => deps.receive(trigger),
+    updateConfig: deps.updateConfig,
+    updatePolicy: deps.updatePolicy,
     atomic: work => store.atomic(work),
     state: {
       get: name => store.get(name),

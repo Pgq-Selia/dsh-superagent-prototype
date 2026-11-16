@@ -24,6 +24,8 @@ const FeishuConfigSchema = FeishuBotSchema.extend({
   chats: z.array(z.object({ chatId: z.string().regex(/^oc_[a-zA-Z0-9]+$/), name: z.string().trim().max(60).optional(), listen: z.enum(['mentions', 'all']) }).strict())
     .refine(chats => new Set(chats.map(chat => chat.chatId)).size === chats.length, 'Duplicate chat IDs')
     .default([]),
+  autoDiscoverChats: z.boolean().default(true),
+  autoSyncMembers: z.boolean().default(true),
   directMessages: z.boolean().default(true),
   otherChats: z.enum(['none', 'mentions']).default('none'),
 }).strict()
@@ -43,7 +45,11 @@ export const feishuKind: SourceKind<FeishuConfig> = {
         { key: 'chatId', type: 'text', label: { zh: '群', en: 'Chat' }, pattern: 'oc_[a-zA-Z0-9]+', choose: { zh: '选择机器人已加入的群', en: 'Choose a chat the bot has joined' }, refresh: { zh: '刷新群列表', en: 'Refresh chats' } },
         { key: 'listen', type: 'select', label: { zh: '接收', en: 'Receive' }, options: [{ value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }] },
       ] },
-    { key: 'otherChats', type: 'select', label: { zh: '其他群', en: 'Other chats' }, options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }],
+    { key: 'autoDiscoverChats', type: 'switch', label: { zh: '自动接入新群', en: 'Auto-join new chats' },
+       hint: { zh: '机器人被拉入新群后，自动获取群 ID，并按“仅 @”加入接收列表。', en: 'When the bot joins a new chat, discover its ID and add it as an @-only chat.' } },
+     { key: 'autoSyncMembers', type: 'switch', label: { zh: '自动同步群成员', en: 'Auto-sync chat members' },
+       hint: { zh: '自动读取新群成员并加入飞书准入名单，使群成员 @ 机器人可以发起工作。', en: 'Read new chat members into the Feishu admission list so they can start work by mentioning the bot.' } },
+     { key: 'otherChats', type: 'select', label: { zh: '其他群', en: 'Other chats' }, options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }],
       hint: { zh: '机器人已加入、但没列在上面的群。“仅 @”接收那里 @ 机器人的消息；谁的消息能发起工作看策略里的准入。', en: 'Chats the bot has joined that are not listed above. "@ only" receives messages there that mention the bot; whose messages may originate work is the Policy\'s admission.' } },
     { key: 'directMessages', type: 'switch', label: { zh: '接收私聊', en: 'Direct messages' } },
     { key: 'readPageSize', type: 'number', advanced: true, min: 1, max: 50, label: { zh: '每页消息数', en: 'Messages per page' }, hint: { zh: '智能体读取线程和群历史时，每页的消息数。', en: 'Messages per page when agents read Threads and chat history.' } },

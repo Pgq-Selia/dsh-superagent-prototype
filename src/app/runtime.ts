@@ -134,7 +134,7 @@ export class Runtime extends Service implements SourceHost {
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
-      const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
+      const engine = this.engine = new Engine({ repo: store, scope: sources, candidate: trigger => sources.candidate(trigger), policy, assessor, executor,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
@@ -158,7 +158,19 @@ export class Runtime extends Service implements SourceHost {
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
-        get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
+        get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger),
+         updateConfig: async (id, config) => {
+           const block = `source:${id}` as const
+           const current = runtime.settings.block(block)
+           const value = current.value as { enabled: boolean }
+           await runtime.settings.save(block, { enabled: value.enabled, config }, current.revision, 'sync')
+         },
+         updatePolicy: async (id, update) => {
+           const current = store.settings()
+           const part = current.policy.sources[id] ?? { allowed: [], admission: {} }
+           const revision = store.blockRevision('policy')
+           await runtime.settings.save('policy', { ...current.policy, sources: { ...current.policy.sources, [id]: update({ ...part }) } }, revision, 'sync')
+         } }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),

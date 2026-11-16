@@ -52,7 +52,9 @@ export const KV = {
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID
    * to last-seen timestamp; and per-polled-thread seen message IDs and initialization flag.
    */
-  feishu: { chats: record<Record<string, boolean>>('feishu-chats'), history: family<string, [chat: string]>('feishu-history:'),
+  feishu: { chats: record<Record<string, boolean>>('feishu-chats'), autoChats: record<Record<string, boolean>>('feishu-auto-chats'),
+     memberSync: record<Record<string, boolean>>('feishu-member-sync'), members: record<Record<string, Record<string, string>>>('feishu-members'),
+     history: family<string, [chat: string]>('feishu-history:'),
     topics: family<Record<string, string>, [chat: string]>('feishu-history-threads:'),
     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
 }

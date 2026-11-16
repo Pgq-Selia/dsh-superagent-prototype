@@ -89,8 +89,16 @@ async function consume(ctx: SourceContext, signal: AbortSignal): Promise<void> {
       const trigger = feishuTrigger(JSON.parse(line), bot(ctx).botId, bot(ctx).appId)
       // Events already read when the Source is disabled are dropped; the consumer stops shortly after.
       if (!trigger || !enabled(ctx)) return
+      // Discover an unknown group before handing its first event to Intake. The background one-minute
+      // refresh is still useful, but it is too late for the first @ after the bot joins a group.
+      const config = enabled(ctx)
+      const chatId = String(trigger.meta.chatId ?? '')
+      if (config?.autoDiscoverChats && trigger.meta.direct !== true && chatId && !config.chats.some(chat => chat.chatId === chatId)) {
+        try { await discoverChats(ctx, running.signal) }
+        catch (error) { ctx.report('feishu', { state: 'error', detail: `New-chat discovery failed: ${String(error)}` }) }
+      }
       const chats = ctx.state.get(KV.feishu.chats) ?? {}
-      chats[String(trigger.meta.chatId)] = trigger.meta.direct === true
+      chats[chatId] = trigger.meta.direct === true
       ctx.state.set(KV.feishu.chats, chats)
       await receive(ctx, trigger)
     }).catch(error => { ctx.report('feishu', { state: 'error', detail: String(error) }) })
@@ -113,14 +121,70 @@ export async function refreshChatNames(ctx: SourceContext, signal?: AbortSignal)
   ctx.state.set(KV.sources.labels(SOURCE), names)
   return names
 }
+type JoinedChat = { chat_id: string; name?: string | null; chat_type?: string | null }
+const JoinedChatsSchema = z.looseObject({ chats: z.array(z.looseObject({ chat_id: z.string(), name: z.string().nullish(), chat_type: z.string().nullish() })).optional() })
+const MemberPageSchema = z.looseObject({ users: z.array(z.looseObject({ member_id: z.string(), name: z.string().nullish() })), has_more: z.boolean(), truncations: z.array(z.unknown()).optional() })
+async function joinedChats(ctx: SourceContext, signal?: AbortSignal): Promise<JoinedChat[]> {
+  const result = JoinedChatsSchema.parse(await ctx.commands.withSignal(signal).lark(['im', '+chat-list', '--page-all', '--page-size', '100']))
+  return (result.chats ?? []).filter(chat => chat.chat_type !== 'p2p')
+}
+/** Discovers newly joined group chats, persists them as @-only chats, and imports their members into the Feishu policy. */
+export async function discoverChats(ctx: SourceContext, signal: AbortSignal): Promise<string[]> {
+  const config = enabled(ctx)
+  if (!config?.autoDiscoverChats || !ctx.updateConfig) return []
+  const chats = await joinedChats(ctx, signal)
+  const labels = Object.fromEntries(chats.filter(chat => chat.name).map(chat => [chat.chat_id, chat.name!]))
+  ctx.state.set(KV.sources.labels(SOURCE), labels)
+  const configured = new Map(config.chats.map(chat => [chat.chatId, chat]))
+  const auto = { ...ctx.state.get(KV.feishu.autoChats) }
+  const discovered: string[] = []
+  for (const chat of chats) {
+    if (!auto[chat.chat_id]) { auto[chat.chat_id] = true; discovered.push(chat.chat_id) }
+    if (!configured.has(chat.chat_id)) configured.set(chat.chat_id, { chatId: chat.chat_id, ...(chat.name ? { name: chat.name } : {}), listen: 'mentions' })
+  }
+  if (discovered.length) {
+    ctx.state.set(KV.feishu.autoChats, auto)
+    await ctx.updateConfig(SOURCE, { ...config, chats: [...configured.values()] })
+  }
+  if (config.autoSyncMembers) {
+    const synced = ctx.state.get(KV.feishu.memberSync) ?? {}
+    const pending = chats.map(chat => chat.chat_id).filter(chatId => !synced[chatId])
+    await syncDiscoveredMembers(ctx, pending, signal)
+  }
+  return discovered
+}
+async function syncDiscoveredMembers(ctx: SourceContext, chatIds: string[], signal: AbortSignal): Promise<void> {
+  if (!ctx.updatePolicy || !chatIds.length) return
+  const synced = { ...ctx.state.get(KV.feishu.memberSync) }
+  const members = { ...ctx.state.get(KV.feishu.members) }
+  for (const chatId of chatIds) {
+    if (synced[chatId] || signal.aborted) continue
+    const result = MemberPageSchema.parse(await ctx.commands.withSignal(signal).lark(['im', '+chat-members-list', '--chat-id', chatId, '--member-types', 'user', '--page-all', '--page-limit', '0']))
+    if (result.has_more || result.truncations?.length) throw new Error(`Feishu returned an incomplete member list for ${chatId}`)
+    members[chatId] = Object.fromEntries(result.users.map(user => [user.member_id, user.name ?? '']))
+    ctx.state.set(KV.feishu.members, members)
+    synced[chatId] = true
+    ctx.state.set(KV.feishu.memberSync, synced)
+  }
+  const all = Object.values(members).flatMap(group => Object.entries(group))
+  if (!all.length) return
+  await ctx.updatePolicy(SOURCE, part => {
+    const allowed = Array.isArray(part.allowed) ? part.allowed as { id: string; name?: string }[] : []
+    const known = new Map(allowed.map(user => [user.id, user]))
+    for (const [id, name] of all) known.set(id, { id, ...(name ? { name } : {}) })
+    return { ...part, allowed: [...known.values()] }
+  })
+}
 /** Rereads the chat list every minute independently of history backfill (whose rounds can take much longer), so newly joined chats appear within a minute. */
 async function chatNamesLoop(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   await ctx.ready
   if (!available(ctx)) return
   while (!signal.aborted) {
     if (enabled(ctx)) {
-      try { await refreshChatNames(ctx, signal) }
-      catch { /* Names are a display aid; the stored list stays until a later read succeeds. */ }
+      try {
+        if (enabled(ctx)?.autoDiscoverChats) await discoverChats(ctx, signal)
+        else await refreshChatNames(ctx, signal)
+      } catch { /* Discovery is retried on the next round; stored labels and config remain intact. */ }
     }
     await delay(60_000, undefined, { signal }).catch(() => {})
   }

@@ -43,6 +43,10 @@ export interface SourceContext {
   atomic<T>(work: () => T): T
   /** Source-scoped KV records (such as read cursors); setting `undefined` removes an entry. */
   state: { get<V>(key: Key<V>): V | undefined; set<V>(key: Key<V>, value: V | undefined): void; keys<V>(family: Family<V, never>): Key<V>[] }
+  /** Persists a discovered Source configuration change, when the host exposes settings writes. */
+  updateConfig?: (id: string, config: unknown) => Promise<void>
+  /** Persists a Source policy update, when the host exposes policy writes. */
+  updatePolicy?: (id: string, update: (part: Record<string, unknown>) => Record<string, unknown>) => Promise<void>
   threads: {
     get(key: string): Thread | undefined
     subscribed(source: string): Thread[]
